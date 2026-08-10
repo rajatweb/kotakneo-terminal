@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #21252c;
+
+  --kite-blue: #387ed1;
+  --kite-blue-dark: #2b64a8;
+  --kite-orange: #ff5722;
+  --kite-orange-dark: #d84a1b;
+  --kite-green: #1db954;
+  --kite-red: #eb5b3c;
+  --kite-border: #e4e7eb;
+  --kite-sidebar: #ffffff;
+  --kite-surface-muted: #f7f8fa;
+  --kite-text: #21252c;
+  --kite-text-muted: #6c7080;
+  --kite-text-faint: #9598a0;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-kite-blue: var(--kite-blue);
+  --color-kite-blue-dark: var(--kite-blue-dark);
+  --color-kite-orange: var(--kite-orange);
+  --color-kite-orange-dark: var(--kite-orange-dark);
+  --color-kite-green: var(--kite-green);
+  --color-kite-red: var(--kite-red);
+  --color-kite-border: var(--kite-border);
+  --color-kite-sidebar: var(--kite-sidebar);
+  --color-kite-surface-muted: var(--kite-surface-muted);
+  --color-kite-text: var(--kite-text);
+  --color-kite-text-muted: var(--kite-text-muted);
+  --color-kite-text-faint: var(--kite-text-faint);
+  --font-sans: var(--font-inter);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-size: 13px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #d6d9de;
+  border-radius: 3px;
+}
