@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { fetchSession, logout } from "@/lib/kotakApi";
+import { useTradingStore } from "@/lib/store/useTradingStore";
 
 const TABS = [
   { href: "/watchlist", label: "Watchlist" },
@@ -27,7 +28,11 @@ export default function TopNav() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [profile, setProfile] = useState<{ greetingName?: string; ucc?: string } | null>(null);
 
+  const { tradingMode } = useTradingStore();
+  const [mounted, setMounted] = useState(false);
+
   useEffect(() => {
+    setMounted(true);
     fetchSession()
       .then((session) => {
         if (session.loggedIn) setProfile({ greetingName: session.greetingName, ucc: session.ucc });
@@ -83,6 +88,22 @@ export default function TopNav() {
       </nav>
 
       <div className="ml-auto flex items-center gap-3">
+        {/* Active Mode Indicator Badge (Navigates to Settings) */}
+        {mounted && (
+          <button
+            onClick={() => router.push("/funds")}
+            title="Trading Mode Status (Configured in Settings)"
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-bold shadow-2xs transition-all cursor-pointer ${
+              tradingMode === "PAPER"
+                ? "bg-purple-100 text-purple-700 border border-purple-300 hover:bg-purple-200"
+                : "bg-emerald-100 text-emerald-700 border border-emerald-300 hover:bg-emerald-200"
+            }`}
+          >
+            <span className={`h-2 w-2 rounded-full animate-pulse ${tradingMode === "PAPER" ? "bg-purple-600" : "bg-emerald-600"}`} />
+            {tradingMode === "PAPER" ? "PAPER MODE" : "REAL MODE"}
+          </button>
+        )}
+
         <div className="relative">
           <button
             onClick={() => setMenuOpen((v) => !v)}
@@ -98,9 +119,20 @@ export default function TopNav() {
               <div className="border-b border-kite-border px-3.5 py-3">
                 <p className="truncate text-[13px] font-medium text-kite-text">{displayName}</p>
                 {profile?.ucc && <p className="text-[11px] text-kite-text-faint">{profile.ucc}</p>}
+                {mounted && (
+                  <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-purple-600">
+                    Mode: {tradingMode}
+                  </p>
+                )}
               </div>
-              <button className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] text-kite-text transition-colors hover:bg-kite-surface-muted">
-                <Settings size={14} /> Settings
+              <button
+                onClick={() => {
+                  setMenuOpen(false);
+                  router.push("/funds");
+                }}
+                className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] text-kite-text transition-colors hover:bg-kite-surface-muted"
+              >
+                <Settings size={14} /> Settings &amp; Mode
               </button>
               <button
                 onClick={handleLogout}

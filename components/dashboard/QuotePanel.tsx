@@ -1,6 +1,6 @@
 "use client";
 
-import type { WatchItem } from "@/components/providers/WatchlistProvider";
+import { isIndexToken, type WatchItem } from "@/components/providers/WatchlistProvider";
 import { formatNumber, formatPrice, formatSigned, formatSignedPercent } from "@/lib/format";
 import type { NormalizedQuote } from "@/lib/kotakNeo/quoteMapping";
 import type { OrderSide } from "@/lib/types";
@@ -17,6 +17,7 @@ export default function QuotePanel({
   onOrder: (side: OrderSide) => void;
 }) {
   const isPositive = (quote?.change ?? 0) >= 0;
+  const isIndex = isIndexToken(item.token);
 
   // Derived or fallback stats for rich display
   const ltp = quote?.ltp ?? 0;
@@ -80,21 +81,27 @@ export default function QuotePanel({
                 )}
               </div>
 
-              {/* Order Buttons */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onOrder("BUY")}
-                  className="rounded-lg bg-kite-blue px-6 py-2.5 text-[13.5px] font-bold text-white shadow-sm transition-all hover:bg-kite-blue-dark active:scale-[0.98]"
-                >
-                  Buy [B]
-                </button>
-                <button
-                  onClick={() => onOrder("SELL")}
-                  className="rounded-lg bg-kite-orange px-6 py-2.5 text-[13.5px] font-bold text-white shadow-sm transition-all hover:bg-kite-orange-dark active:scale-[0.98]"
-                >
-                  Sell [S]
-                </button>
-              </div>
+              {/* Order Buttons or Non-Tradeable Index Warning */}
+              {!isIndex ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => onOrder("BUY")}
+                    className="rounded-lg bg-kite-blue px-6 py-2.5 text-[13.5px] font-bold text-white shadow-sm transition-all hover:bg-kite-blue-dark active:scale-[0.98]"
+                  >
+                    Buy [B]
+                  </button>
+                  <button
+                    onClick={() => onOrder("SELL")}
+                    className="rounded-lg bg-kite-orange px-6 py-2.5 text-[13.5px] font-bold text-white shadow-sm transition-all hover:bg-kite-orange-dark active:scale-[0.98]"
+                  >
+                    Sell [S]
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-4 py-2 text-[12px] font-bold text-amber-800 shadow-xs">
+                  <span>⚠️ Spot Index (Not Tradeable)</span>
+                </div>
+              )}
             </div>
           </div>
 

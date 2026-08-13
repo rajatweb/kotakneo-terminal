@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertCircle, CheckCircle2, Minus, Plus, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Minus, Plus, ShieldCheck, Zap, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { isIndexToken, useWatchlist, watchKey, type WatchItem } from "@/components/providers/WatchlistProvider";
@@ -9,6 +9,7 @@ import { fetchInstrument, fetchMargin, placeOrder } from "@/lib/kotakApi";
 import type { CheckMarginParams } from "@/lib/kotakNeo/types";
 import { normalizeMargin, type NormalizedMargin } from "@/lib/kotakNeo/normalize";
 import type { OrderSide } from "@/lib/types";
+import { useTradingStore } from "@/lib/store/useTradingStore";
 
 const MARGIN_DEBOUNCE_MS = 300;
 
@@ -30,29 +31,21 @@ const ORDER_KINDS: { id: OrderKind; label: string }[] = [
 
 const ORDER_KIND_CODE: Record<OrderKind, string> = { MARKET: "MKT", LIMIT: "L", SL: "SL", "SL-M": "SL-M" };
 
-function getDefaultSLPoints(displayName: string, tradingSymbol: string): number {
-  const text = (displayName + " " + tradingSymbol).toUpperCase();
-  if (text.includes("BANKNIFTY") || text.includes("BANK NIFTY") || text.includes("BANKEX")) {
-    return 60; // 60 points for Bank Nifty F&O
-  }
-  if (text.includes("NIFTY") || text.includes("FINNIFTY") || text.includes("MIDCPNIFTY")) {
-    return 30; // 30 points for Nifty F&O
-  }
-  if (text.includes("SENSEX")) {
-    return 100; // 100 points for Sensex F&O
-  }
-  return 10; // Default points for stock equity
-}
-
 export default function OrderPanel({
   item,
   ltp,
   side: initialSide,
+  initialKind,
+  initialQty,
+  initialProduct,
   onClose,
 }: {
   item: WatchItem;
   ltp?: number;
   side: OrderSide;
+  initialKind?: OrderKind;
+  initialQty?: number;
+  initialProduct?: ProductType;
   onClose: () => void;
 }) {
   const { updateInstrument } = useWatchlist();
@@ -63,7 +56,7 @@ export default function OrderPanel({
   const [resolvedLotSize, setResolvedLotSize] = useState<number | null>(null);
   const cachedLotSize = item.lotSize > 0 ? item.lotSize : 1;
   const lotSize = resolvedLotSize ?? cachedLotSize;
-  const [qty, setQty] = useState(lotSize);
+  const [qty, setQty] = useState(initialQty ?? lotSize);
 
   useEffect(() => {
     if (isIndexToken(item.token)) return;
@@ -73,17 +66,17 @@ export default function OrderPanel({
         if (cancelled) return;
         const realLotSize = instrument.lotSize > 0 ? instrument.lotSize : 1;
         setResolvedLotSize(realLotSize);
-        setQty(realLotSize);
+        if (!initialQty) setQty(realLotSize);
         if (realLotSize !== item.lotSize) updateInstrument(watchKey(item), { lotSize: realLotSize });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [item.exchangeSegment, item.token, item.lotSize, updateInstrument, item]);
+  }, [item.exchangeSegment, item.token, item.lotSize, updateInstrument, item, initialQty]);
 
-  const [product, setProduct] = useState<ProductType>("MIS");
-  const [kind, setKind] = useState<OrderKind>("MARKET");
+  const [product, setProduct] = useState<ProductType>(initialProduct ?? "MIS");
+  const [kind, setKind] = useState<OrderKind>(initialKind ?? "MARKET");
   const [price, setPrice] = useState(ltp ?? 0);
   const [triggerPrice, setTriggerPrice] = useState(ltp ?? 0);
   const [submitting, setSubmitting] = useState(false);
@@ -93,42 +86,28 @@ export default function OrderPanel({
   const [marginLoading, setMarginLoading] = useState(false);
   const [marginError, setMarginError] = useState<string | null>(null);
 
-  // Stop Loss (SL) Calculator State (default hidden; toggled via header button)
-  const defaultSL = getDefaultSLPoints(item.displayName, item.tradingSymbol);
-  const [slPoints, setSlPoints] = useState<number>(defaultSL);
-  const [targetRR, setTargetRR] = useState<number>(2); // 1:2 Risk Reward default
-  const [showSLCalc, setShowSLCalc] = useState<boolean>(false);
-
-  // Update default SL points when instrument changes
-  useEffect(() => {
-    setSlPoints(getDefaultSLPoints(item.displayName, item.tradingSymbol));
-  }, [item.displayName, item.tradingSymbol]);
+  const { tradingMode, paperPositions, paperBalance, placePaperOrder, getPaperMargin } = useTradingStore();
 
   const needsPrice = kind === "LIMIT" || kind === "SL";
   const needsTrigger = kind === "SL" || kind === "SL-M";
 
-  // SL Calculations
-  const entryPrice = (needsPrice ? price : ltp) || 0;
-  const calculatedTriggerPrice = isBuy
-    ? Math.max(0.05, Math.round((entryPrice - slPoints) * 100) / 100)
-    : Math.round((entryPrice + slPoints) * 100) / 100;
+  // Check if this order is exiting / placing SL for an existing open position
+  const existingPosition = paperPositions.find(
+    (p) =>
+      p.exchangeSegment === item.exchangeSegment &&
+      (p.token === item.token || p.tradingSymbol === item.tradingSymbol) &&
+      p.product === product
+  );
 
-  const calculatedLimitPrice = isBuy
-    ? Math.max(0.05, Math.round((calculatedTriggerPrice - 0.50) * 100) / 100)
-    : Math.round((calculatedTriggerPrice + 0.50) * 100) / 100;
+  const isExitOrSL =
+    Boolean(initialKind && initialKind.startsWith("SL")) ||
+    Boolean(
+      existingPosition &&
+        ((existingPosition.netQty > 0 && !isBuy && qty <= existingPosition.netQty) ||
+          (existingPosition.netQty < 0 && isBuy && qty <= Math.abs(existingPosition.netQty)))
+    );
 
-  const maxRiskAmount = Math.round(slPoints * qty * 100) / 100;
-  const maxRewardAmount = Math.round(slPoints * targetRR * qty * 100) / 100;
-
-  function applySLOrder(type: "SL" | "SL-M") {
-    setKind(type);
-    setTriggerPrice(calculatedTriggerPrice);
-    if (type === "SL") {
-      setPrice(calculatedLimitPrice);
-    }
-  }
-
-  // Handle Keyboard Escape & Enter
+  // Handle Keyboard Escape
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
@@ -141,13 +120,33 @@ export default function OrderPanel({
   useEffect(() => {
     if (placedOrderId) return;
     let cancelled = false;
+
+    // If order is an Exit or Stop-Loss for an open position, zero additional margin is required!
+    if (isExitOrSL) {
+      setMarginLoading(false);
+      setMarginError(null);
+      setMargin({
+        orderMargin: 0,
+        requiredMargin: 0,
+        marginUsed: 0,
+        totalMarginUsed: 0,
+        availableMargin: paperBalance,
+        afterOrderMargin: paperBalance,
+        availableCash: paperBalance,
+        insufficientFunds: 0,
+        isValid: true,
+      });
+      return;
+    }
+
     const timeout = setTimeout(async () => {
       setMarginLoading(true);
       setMarginError(null);
       try {
+        const checkPrice = needsPrice && price > 0 ? String(price) : String(ltp || price || 0);
         const params: CheckMarginParams = {
           exchangeSegment: item.exchangeSegment,
-          price: needsPrice ? String(price) : "0",
+          price: checkPrice,
           orderType: ORDER_KIND_CODE[kind] as CheckMarginParams["orderType"],
           product,
           quantity: String(qty),
@@ -159,8 +158,25 @@ export default function OrderPanel({
         setMargin(normalizeMargin(raw));
       } catch (err) {
         if (cancelled) return;
-        setMargin(null);
-        setMarginError(err instanceof Error ? err.message : "Failed to check margin");
+        if (tradingMode === "PAPER") {
+          setMargin(
+            getPaperMargin(
+              needsPrice ? price : (ltp ?? 0),
+              qty,
+              ltp,
+              isBuy,
+              item.exchangeSegment,
+              lotSize,
+              product,
+              item.token,
+              item.tradingSymbol
+            )
+          );
+          setMarginError(null);
+        } else {
+          setMargin(null);
+          setMarginError(err instanceof Error ? err.message : "Failed to check margin");
+        }
       } finally {
         if (!cancelled) setMarginLoading(false);
       }
@@ -169,12 +185,47 @@ export default function OrderPanel({
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, [item.exchangeSegment, item.token, needsPrice, price, kind, product, qty, isBuy, placedOrderId]);
+  }, [
+    item.exchangeSegment,
+    item.token,
+    item.tradingSymbol,
+    needsPrice,
+    price,
+    kind,
+    product,
+    qty,
+    isBuy,
+    placedOrderId,
+    tradingMode,
+    ltp,
+    getPaperMargin,
+    lotSize,
+    isExitOrSL,
+    paperBalance,
+  ]);
 
   async function handleSubmit() {
     setSubmitting(true);
     setError(null);
     try {
+      if (tradingMode === "PAPER") {
+        const result = placePaperOrder({
+          exchangeSegment: item.exchangeSegment,
+          product,
+          price: needsPrice ? String(price) : "0",
+          orderType: ORDER_KIND_CODE[kind],
+          quantity: String(qty),
+          validity: "DAY",
+          tradingSymbol: item.tradingSymbol,
+          transactionType: isBuy ? "B" : "S",
+          triggerPrice: needsTrigger ? String(triggerPrice) : "0",
+          token: item.token,
+          currentLtp: ltp,
+        });
+        setPlacedOrderId(result.nOrdNo);
+        return;
+      }
+
       const result = (await placeOrder({
         exchangeSegment: item.exchangeSegment,
         product,
@@ -206,32 +257,33 @@ export default function OrderPanel({
     setPrice((prev) => Math.max(0.05, Math.round((prev + amount) * 100) / 100));
   }
 
+  function stepTriggerPrice(amount: number) {
+    setTriggerPrice((prev) => Math.max(0.05, Math.round((prev + amount) * 100) / 100));
+  }
+
   const activeColor = isBuy ? "bg-kite-blue" : "bg-kite-orange";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs">
-      <div
-        className={`w-full overflow-hidden rounded-xl bg-white shadow-2xl transition-all border border-kite-border ${
-          showSLCalc ? "max-w-4xl" : "max-w-md"
-        }`}
-      >
-        {/* Header with Side Switcher & SL Calc Toggle */}
-        <div className={`flex items-center justify-between px-5 py-3.5 ${activeColor} transition-colors`}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-xs animate-in fade-in duration-150">
+      <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl transition-all border border-kite-border/80">
+        
+        {/* Header with BUY/SELL Switcher */}
+        <div className={`flex items-center justify-between px-5 py-4 ${activeColor} transition-colors shadow-sm`}>
           <div className="flex items-center gap-3">
             {/* BUY / SELL Switcher */}
-            <div className="flex rounded-md bg-black/20 p-0.5 backdrop-blur-xs">
+            <div className="flex rounded-lg bg-black/25 p-0.5 backdrop-blur-md border border-white/10">
               <button
                 onClick={() => setCurrentSide("BUY")}
-                className={`rounded px-3 py-1 text-[12px] font-bold transition-all ${
-                  isBuy ? "bg-white text-kite-blue shadow-xs" : "text-white/80 hover:text-white"
+                className={`rounded-md px-3 py-1 text-[12px] font-extrabold transition-all ${
+                  isBuy ? "bg-white text-kite-blue shadow-md" : "text-white/80 hover:text-white"
                 }`}
               >
                 BUY
               </button>
               <button
                 onClick={() => setCurrentSide("SELL")}
-                className={`rounded px-3 py-1 text-[12px] font-bold transition-all ${
-                  !isBuy ? "bg-white text-kite-orange shadow-xs" : "text-white/80 hover:text-white"
+                className={`rounded-md px-3 py-1 text-[12px] font-extrabold transition-all ${
+                  !isBuy ? "bg-white text-kite-orange shadow-md" : "text-white/80 hover:text-white"
                 }`}
               >
                 SELL
@@ -240,260 +292,282 @@ export default function OrderPanel({
 
             <div className="text-white">
               <div className="flex items-center gap-1.5">
-                <span className="text-[15px] font-bold tracking-tight">{item.displayName}</span>
-                <span className="rounded bg-white/20 px-1.5 py-0.2 text-[10px] font-semibold uppercase">
+                <span className="text-[15px] font-extrabold tracking-tight">{item.displayName}</span>
+                <span className="rounded bg-white/20 px-1.5 py-0.2 text-[9.5px] font-bold uppercase tracking-wider">
                   {item.exchangeSegment.split("_")[0].toUpperCase()}
                 </span>
+                {tradingMode === "PAPER" ? (
+                  <span className="rounded bg-purple-900/70 text-purple-100 border border-purple-300/40 px-1.5 py-0.2 text-[9.5px] font-bold tracking-wide uppercase">
+                    Paper
+                  </span>
+                ) : (
+                  <span className="rounded bg-emerald-900/70 text-emerald-100 border border-emerald-300/40 px-1.5 py-0.2 text-[9.5px] font-bold tracking-wide uppercase">
+                    Real
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] opacity-80">{item.tradingSymbol}</p>
+              <p className="text-[11px] opacity-85 font-medium">{item.tradingSymbol}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* SL Calculator Toggle Header Button */}
-            <button
-              onClick={() => setShowSLCalc((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                showSLCalc
-                  ? "bg-white text-kite-blue shadow-xs"
-                  : "bg-black/20 text-white/90 hover:bg-black/30 hover:text-white"
-              }`}
-              title="Toggle SL Calculator"
-            >
-              <span>{showSLCalc ? "Hide SL Calc" : "SL Calculator"}</span>
-            </button>
-
-            <button
-              onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-white/80 hover:bg-white/20 hover:text-white transition-colors"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <button
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 hover:bg-white/20 hover:text-white transition-colors"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         {/* Success Confirmation View */}
         {placedOrderId ? (
           <div className="flex flex-col items-center justify-center gap-4 px-6 py-12 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-kite-green/10 text-kite-green">
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-kite-green/10 text-kite-green ring-4 ring-kite-green/5">
               <CheckCircle2 size={32} />
             </div>
             <div>
-              <h3 className="text-[17px] font-bold text-kite-text">Order Placed Successfully</h3>
-              <p className="text-[13px] text-kite-text-muted mt-1">
-                {isBuy ? "BUY" : "SELL"} {qty} {item.displayName} @ {kind === "MARKET" ? "MARKET" : formatPrice(price)}
-              </p>
-              <p className="text-[11.5px] text-kite-text-faint mt-1">
-                Order Reference No: <span className="font-mono font-medium text-kite-text">{placedOrderId}</span>
+              <h3 className="text-[16px] font-bold text-kite-text">
+                {tradingMode === "PAPER" ? "Paper Order Submitted!" : "Order Submitted!"}
+              </h3>
+              <p className="text-[12px] text-kite-text-muted mt-1">
+                Order ID: <span className="font-mono font-bold text-kite-text">{placedOrderId}</span>
               </p>
             </div>
-            <div className="flex items-center gap-3 mt-2">
-              <Link
-                href="/orders"
-                onClick={onClose}
-                className="rounded-lg bg-kite-blue px-5 py-2 text-[13px] font-semibold text-white hover:bg-kite-blue-dark transition-colors"
-              >
-                View Orders
-              </Link>
+            <div className="flex items-center gap-2 mt-2">
               <button
                 onClick={onClose}
-                className="rounded-lg border border-kite-border px-5 py-2 text-[13px] font-medium text-kite-text hover:bg-kite-surface-muted transition-colors"
+                className="rounded-lg bg-kite-blue px-6 py-2 text-[13px] font-bold text-white shadow-md hover:bg-kite-blue-dark transition-all"
               >
                 Close
               </button>
+              <Link
+                href="/orders"
+                onClick={onClose}
+                className="rounded-lg border border-kite-border bg-white px-5 py-2 text-[13px] font-bold text-kite-text hover:bg-kite-surface-muted transition-all"
+              >
+                View Orders
+              </Link>
             </div>
           </div>
         ) : (
-          /* Main Order View */
-          <div
-            className={`grid grid-cols-1 ${
-              showSLCalc
-                ? "md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-kite-border"
-                : ""
-            } max-h-[85vh] overflow-y-auto scrollbar-thin`}
-          >
-            {/* Left Column: Order Placement Form */}
-            <div className={`${showSLCalc ? "md:col-span-7" : "w-full"} p-5 space-y-4`}>
-              {/* LTP Bar */}
-              <div className="flex items-center justify-between rounded-lg bg-kite-surface-muted/70 px-3.5 py-2 text-[12px]">
-                <span className="font-medium text-kite-text-muted">Last Traded Price (LTP)</span>
-                <span className="tabular-nums font-bold text-kite-text text-[13.5px]">
-                  {ltp !== undefined ? formatPrice(ltp) : "—"}
-                </span>
+          <div className="p-5 space-y-4">
+            
+            {/* Product Selector Cards */}
+            <div className="space-y-1.5">
+              <label className="text-[10.5px] font-bold uppercase tracking-wider text-kite-text-faint">Product</label>
+              <div className="grid grid-cols-3 gap-2">
+                {PRODUCTS.map((p) => {
+                  const active = product === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => setProduct(p.id)}
+                      className={`flex flex-col items-start p-2.5 rounded-xl border text-left transition-all ${
+                        active
+                          ? "border-kite-blue bg-kite-blue/5 ring-2 ring-kite-blue/15 shadow-xs"
+                          : "border-kite-border bg-white hover:bg-kite-surface-muted/60"
+                      }`}
+                    >
+                      <span className={`text-[12px] font-bold ${active ? "text-kite-blue" : "text-kite-text"}`}>
+                        {p.label}
+                      </span>
+                      <span className="text-[9.5px] text-kite-text-faint mt-0.5 line-clamp-1">{p.desc}</span>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
-              {/* Product Type Tabs */}
-              <Field label="Product Type">
-                <div className="grid grid-cols-3 gap-2">
-                  {PRODUCTS.map((p) => {
-                    const isSelected = product === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        onClick={() => setProduct(p.id)}
-                        className={`flex flex-col items-center justify-center rounded-lg border p-2 text-center transition-all ${
-                          isSelected
-                            ? isBuy
-                              ? "border-kite-blue bg-kite-blue/10 text-kite-blue font-semibold shadow-xs"
-                              : "border-kite-orange bg-kite-orange/10 text-kite-orange font-semibold shadow-xs"
-                            : "border-kite-border bg-white text-kite-text-muted hover:bg-kite-surface-muted"
-                        }`}
-                      >
-                        <span className="text-[12px]">{p.label}</span>
-                        <span className="text-[9.5px] opacity-75">{p.desc}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
-
-              {/* Order Kind Tabs */}
-              <Field label="Order Type">
-                <div className="grid grid-cols-4 gap-2">
-                  {ORDER_KINDS.map((k) => {
-                    const isSelected = kind === k.id;
-                    return (
-                      <button
-                        key={k.id}
-                        onClick={() => setKind(k.id)}
-                        className={`rounded-lg border py-1.5 text-[12px] font-semibold transition-all ${
-                          isSelected
-                            ? "border-kite-blue bg-kite-blue text-white shadow-xs"
-                            : "border-kite-border bg-white text-kite-text-muted hover:bg-kite-surface-muted"
-                        }`}
-                      >
-                        {k.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
-
-              {/* Quantity and Price Row */}
-              <div className="grid grid-cols-2 gap-3">
-                {/* Qty Input with Stepper */}
-                <Field label={lotSize > 1 ? `Quantity (Lot Size: ${lotSize})` : "Quantity"}>
-                  <div className="flex items-center overflow-hidden rounded-lg border border-kite-border bg-white focus-within:border-kite-blue focus-within:ring-2 focus-within:ring-kite-blue/15">
+            {/* Order Kind Tabs */}
+            <div className="space-y-1.5">
+              <label className="text-[10.5px] font-bold uppercase tracking-wider text-kite-text-faint">Order Type</label>
+              <div className="flex gap-1 rounded-xl bg-kite-surface-muted/70 p-1 border border-kite-border/60">
+                {ORDER_KINDS.map((k) => {
+                  const active = kind === k.id;
+                  return (
                     <button
-                      onClick={() => adjustQty(Math.max(1, qty / lotSize - 1))}
-                      className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted hover:text-kite-text"
+                      key={k.id}
+                      onClick={() => setKind(k.id)}
+                      className={`flex-1 rounded-lg py-1.5 text-[12px] font-extrabold transition-all ${
+                        active
+                          ? `${activeColor} text-white shadow-xs`
+                          : "text-kite-text-muted hover:text-kite-text hover:bg-white/60"
+                      }`}
                     >
-                      <Minus size={14} />
+                      {k.label}
                     </button>
-                    <input
-                      type="number"
-                      min={lotSize}
-                      step={lotSize}
-                      value={qty}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const lots = Math.max(1, Math.round(val / lotSize));
-                        setQty(lots * lotSize);
-                      }}
-                      className="w-full text-center text-[13.5px] font-bold text-kite-text outline-none tabular-nums"
-                    />
-                    <button
-                      onClick={() => adjustQty(qty / lotSize + 1)}
-                      className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted hover:text-kite-text"
-                    >
-                      <Plus size={14} />
-                    </button>
-                  </div>
-                  {/* Lot Presets */}
-                  <div className="mt-1.5 flex gap-1">
-                    {[1, 2, 5, 10].map((m) => (
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Quantity Stepper & Lot Shortcuts */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[10.5px] font-bold uppercase tracking-wider text-kite-text-faint">
+                  Quantity {lotSize > 1 && <span className="text-kite-text-muted font-normal">(Lot Size: {lotSize})</span>}
+                </label>
+                {lotSize > 1 && (
+                  <div className="flex gap-1">
+                    {[1, 2, 5, 10].map((multiplier) => (
                       <button
-                        key={m}
-                        onClick={() => adjustQty(m)}
-                        className={`flex-1 rounded bg-kite-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-kite-text-muted hover:bg-kite-blue/10 hover:text-kite-blue transition-colors ${
-                          qty === m * lotSize ? "font-bold text-kite-blue bg-kite-blue/10 border border-kite-blue/30" : ""
-                        }`}
+                        key={multiplier}
+                        onClick={() => adjustQty(multiplier)}
+                        className="rounded border border-kite-border bg-white px-1.5 py-0.5 text-[10px] font-bold text-kite-text-muted hover:border-kite-blue hover:text-kite-blue transition-colors"
                       >
-                        {m} {m === 1 ? "Lot" : "Lots"}
+                        {multiplier}x
                       </button>
                     ))}
                   </div>
-                </Field>
+                )}
+              </div>
 
-                {/* Price Input */}
-                {needsPrice ? (
-                  <Field label="Limit Price">
-                    <div className="flex items-center overflow-hidden rounded-lg border border-kite-border bg-white focus-within:border-kite-blue focus-within:ring-2 focus-within:ring-kite-blue/15">
+              <div className="flex h-10 w-full items-center overflow-hidden rounded-xl border border-kite-border bg-white focus-within:border-kite-blue focus-within:ring-2 focus-within:ring-kite-blue/15">
+                <button
+                  onClick={() => setQty((q) => Math.max(lotSize, q - lotSize))}
+                  className="flex h-10 w-10 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted active:bg-kite-border/40"
+                >
+                  <Minus size={14} />
+                </button>
+                <input
+                  type="number"
+                  min={lotSize}
+                  step={lotSize}
+                  value={qty}
+                  onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full bg-transparent text-center text-[14px] font-bold text-kite-text outline-none tabular-nums"
+                />
+                <button
+                  onClick={() => setQty((q) => q + lotSize)}
+                  className="flex h-10 w-10 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted active:bg-kite-border/40"
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+            </div>
+
+            {/* Price Inputs Grid */}
+            {(needsPrice || needsTrigger) && (
+              <div className="grid grid-cols-2 gap-3">
+                {needsPrice && (
+                  <div className="space-y-1">
+                    <label className="text-[10.5px] font-bold uppercase tracking-wider text-kite-text-faint">
+                      Limit Price (₹)
+                    </label>
+                    <div className="flex h-9 w-full items-center overflow-hidden rounded-lg border border-kite-border bg-white focus-within:border-kite-blue">
                       <button
                         onClick={() => stepPrice(-0.05)}
-                        className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted hover:text-kite-text"
+                        className="flex h-9 w-8 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
                       >
-                        <Minus size={14} />
+                        <Minus size={12} />
                       </button>
                       <input
                         type="number"
                         step="0.05"
                         value={price}
                         onChange={(e) => setPrice(Number(e.target.value))}
-                        className="w-full text-center text-[13.5px] font-bold text-kite-text outline-none tabular-nums"
+                        className="w-full bg-transparent text-center text-[13px] font-bold text-kite-text outline-none tabular-nums"
                       />
                       <button
                         onClick={() => stepPrice(0.05)}
-                        className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted hover:text-kite-text"
+                        className="flex h-9 w-8 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
                       >
-                        <Plus size={14} />
+                        <Plus size={12} />
                       </button>
                     </div>
-                  </Field>
-                ) : (
-                  <Field label="Price">
-                    <div className="flex h-9 w-full items-center justify-center rounded-lg border border-kite-border bg-kite-surface-muted/50 text-[12.5px] font-medium text-kite-text-faint">
-                      Market Price
+                  </div>
+                )}
+
+                {needsTrigger && (
+                  <div className="space-y-1">
+                    <label className="text-[10.5px] font-bold uppercase tracking-wider text-kite-text-faint">
+                      Trigger Price (₹)
+                    </label>
+                    <div className="flex h-9 w-full items-center overflow-hidden rounded-lg border border-kite-border bg-white focus-within:border-kite-blue">
+                      <button
+                        onClick={() => stepTriggerPrice(-0.05)}
+                        className="flex h-9 w-8 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={triggerPrice}
+                        onChange={(e) => setTriggerPrice(Number(e.target.value))}
+                        className="w-full bg-transparent text-center text-[13px] font-bold text-kite-text outline-none tabular-nums"
+                      />
+                      <button
+                        onClick={() => stepTriggerPrice(0.05)}
+                        className="flex h-9 w-8 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
+                      >
+                        <Plus size={12} />
+                      </button>
                     </div>
-                  </Field>
+                  </div>
                 )}
               </div>
+            )}
 
-              {/* Trigger Price if needed */}
-              {needsTrigger && (
-                <Field label="Trigger Price">
-                  <input
-                    type="number"
-                    step="0.05"
-                    value={triggerPrice}
-                    onChange={(e) => setTriggerPrice(Number(e.target.value))}
-                    className="w-full rounded-lg border border-kite-border px-3 py-2 text-[13px] font-semibold outline-none focus:border-kite-blue focus:ring-2 focus:ring-kite-blue/15"
-                  />
-                </Field>
-              )}
+            {!needsPrice && !needsTrigger && (
+              <div className="flex h-9 w-full items-center justify-center rounded-xl border border-kite-border/80 bg-kite-surface-muted/50 text-[12px] font-bold text-kite-text-faint">
+                ⚡ Order executes at Market Price ({ltp ? formatPrice(ltp) : "LTP"})
+              </div>
+            )}
 
-              {/* Live Margin Card */}
-              <div className="rounded-xl border border-kite-border bg-kite-surface-muted/50 p-3.5 text-[12px] space-y-1.5">
+            {/* Margin & Charges Summary Card */}
+            <div className="rounded-xl border border-kite-border/80 bg-kite-surface-muted/40 overflow-hidden text-[12px] shadow-2xs">
+              <div className="flex items-center justify-between px-3.5 py-2 border-b border-kite-border/60 bg-white/70">
+                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-kite-text-faint flex items-center gap-1.5">
+                  <ShieldCheck size={12} className="text-kite-blue" /> Margin &amp; Requirements
+                </span>
+                {marginLoading && (
+                  <span className="text-[10px] font-bold text-kite-blue animate-pulse">Calculating…</span>
+                )}
+              </div>
+              
+              <div className="px-3.5 py-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-kite-text-muted">Order Value</span>
-                  <span className="tabular-nums font-semibold text-kite-text">
+                  <span className="text-kite-text-muted font-medium">Order Value</span>
+                  <span className="tabular-nums font-bold text-kite-text">
                     {formatPrice((needsPrice ? price : ltp ?? 0) * qty)}
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <span className="text-kite-text-muted">Required Margin</span>
-                  <span className="tabular-nums font-bold text-kite-text">
-                    {marginLoading ? "Checking…" : margin ? formatPrice(margin.requiredMargin) : "—"}
+                  <div>
+                    <span className="text-kite-text-muted font-medium">Required Margin</span>
+                    {!isBuy && item.exchangeSegment.includes("fo") && !isExitOrSL && (
+                      <span className="block text-[9.5px] font-bold text-amber-700">
+                        (SPAN &amp; Exposure Margin)
+                      </span>
+                    )}
+                  </div>
+                  <span className="tabular-nums font-extrabold text-kite-text">
+                    {marginLoading ? "—" : margin ? formatPrice(margin.requiredMargin) : "—"}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between">
-                  <span className="text-kite-text-muted">Available Funds</span>
-                  <span className="tabular-nums font-semibold text-kite-text">
-                    {marginLoading ? "Checking…" : margin ? formatPrice(margin.availableMargin) : "—"}
+                <div className="flex items-center justify-between pt-1.5 border-t border-kite-border/60">
+                  <span className="text-kite-text-muted font-medium">Available Funds</span>
+                  <span className="tabular-nums font-bold text-kite-text">
+                    {marginLoading ? "—" : margin ? formatPrice(margin.availableMargin) : "—"}
                   </span>
                 </div>
 
                 {/* Status Alert Banner */}
-                {margin && (
-                  <div className="pt-2 border-t border-kite-border/60">
+                {isExitOrSL ? (
+                  <div className="mt-2 rounded-lg bg-emerald-50 border border-emerald-200 p-2 text-emerald-800 text-[11px] font-bold flex items-center gap-1.5">
+                    <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                    <span>Position Exit / Stop-Loss Order — No Additional Margin Required</span>
+                  </div>
+                ) : margin && !isIndexToken(item.token) ? (
+                  <div className="pt-1">
                     {margin.isValid ? (
-                      <div className="flex items-center gap-1.5 text-kite-green font-semibold text-[11.5px]">
+                      <div className="flex items-center gap-1.5 text-kite-green font-bold text-[11.5px]">
                         <CheckCircle2 size={13} /> Sufficient Margin Available
                       </div>
                     ) : margin.insufficientFunds > 0 ? (
-                      <div className="flex items-center justify-between text-kite-red font-semibold text-[11.5px]">
+                      <div className="flex items-center justify-between text-kite-red font-bold text-[11.5px] bg-red-50 p-2 rounded-lg border border-red-200">
                         <span className="flex items-center gap-1">
                           <AlertCircle size={13} /> Insufficient Funds
                         </span>
@@ -501,191 +575,37 @@ export default function OrderPanel({
                       </div>
                     ) : null}
                   </div>
+                ) : null}
+
+                {marginError && !isExitOrSL && (
+                  <p className="text-kite-red text-[11px] font-semibold mt-1">Margin check: {marginError}</p>
                 )}
-                {marginError && <p className="text-kite-red text-[11px]">Margin check error: {marginError}</p>}
-              </div>
-
-              {error && <p className="text-[12.5px] font-semibold text-kite-red">{error}</p>}
-
-              {/* Modal Actions */}
-              <div className="flex items-center gap-3 pt-1">
-                <button
-                  onClick={handleSubmit}
-                  disabled={submitting}
-                  className={`flex-1 rounded-lg py-3 text-[14px] font-bold text-white shadow-md transition-all disabled:opacity-60 active:scale-[0.99] ${
-                    isBuy
-                      ? "bg-kite-blue hover:bg-kite-blue-dark shadow-kite-blue/20"
-                      : "bg-kite-orange hover:bg-kite-orange-dark shadow-kite-orange/20"
-                  }`}
-                >
-                  {submitting ? "Placing Order…" : `${isBuy ? "BUY" : "SELL"} ${qty} ${item.displayName}`}
-                </button>
-                <button
-                  onClick={onClose}
-                  className="rounded-lg border border-kite-border px-5 py-3 text-[13.5px] font-semibold text-kite-text-muted hover:bg-kite-surface-muted transition-colors"
-                >
-                  Cancel
-                </button>
               </div>
             </div>
 
-            {/* Right Column: Stop Loss (SL) & Risk Calculator Panel (Only rendered when showSLCalc is true) */}
-            {showSLCalc && (
-              <div className="md:col-span-5 bg-kite-surface-muted/30 p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-kite-border pb-3">
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded bg-kite-blue text-white px-1.5 py-0.5 text-[10px] font-bold tracking-wider">
-                      SL CALCULATOR
-                    </span>
-                    <h4 className="text-[13px] font-bold text-kite-text">Risk &amp; Reward</h4>
-                  </div>
-                  <span className="text-[10.5px] font-semibold text-kite-blue bg-kite-blue/10 px-2 py-0.5 rounded">
-                    Default {defaultSL} pts
-                  </span>
-                </div>
+            {error && <p className="text-[12.5px] font-bold text-kite-red bg-red-50 p-2 rounded-lg border border-red-200">{error}</p>}
 
-                {/* SL Points Stepper & Presets */}
-                <Field label="Stop Loss Points (pts)">
-                  <div className="flex items-center overflow-hidden rounded-lg border border-kite-border bg-white focus-within:border-kite-blue focus-within:ring-2 focus-within:ring-kite-blue/15">
-                    <button
-                      onClick={() => setSlPoints((p) => Math.max(1, p - 5))}
-                      className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
-                    >
-                      <Minus size={14} />
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={slPoints}
-                      onChange={(e) => setSlPoints(Math.max(1, Number(e.target.value)))}
-                      className="w-full text-center text-[14px] font-bold text-kite-text outline-none tabular-nums"
-                    />
-                    <button
-                      onClick={() => setSlPoints((p) => p + 5)}
-                      className="flex h-9 w-9 items-center justify-center text-kite-text-muted hover:bg-kite-surface-muted"
-                    >
-                      <Plus size={14} />
-                    </button>
-                  </div>
-                  {/* Points Presets */}
-                  <div className="mt-1.5 flex gap-1">
-                    {[15, 30, 45, 60].map((pts) => (
-                      <button
-                        key={pts}
-                        onClick={() => setSlPoints(pts)}
-                        className={`flex-1 rounded py-1 text-[10px] font-bold transition-all ${
-                          slPoints === pts
-                            ? "bg-kite-blue text-white shadow-xs"
-                            : "bg-white text-kite-text-muted border border-kite-border hover:bg-kite-surface-muted"
-                        }`}
-                      >
-                        {pts} pts
-                      </button>
-                    ))}
-                  </div>
-                </Field>
-
-                {/* Target Risk:Reward Selector */}
-                <Field label="Target Risk:Reward Ratio">
-                  <div className="grid grid-cols-4 gap-1">
-                    {[1, 1.5, 2, 3].map((rr) => (
-                      <button
-                        key={rr}
-                        onClick={() => setTargetRR(rr)}
-                        className={`rounded-lg border py-1.5 text-[11.5px] font-bold transition-all ${
-                          targetRR === rr
-                            ? "border-kite-blue bg-kite-blue text-white shadow-xs"
-                            : "border-kite-border bg-white text-kite-text-muted hover:bg-kite-surface-muted"
-                        }`}
-                      >
-                        1:{rr}
-                      </button>
-                    ))}
-                  </div>
-                </Field>
-
-                {/* Risk & Reward Breakdown Card */}
-                <div className="rounded-xl border border-kite-border bg-white p-3.5 space-y-3 text-[12px] shadow-xs">
-                  <div className="flex justify-between items-baseline pb-2 border-b border-kite-border/60">
-                    <div>
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-kite-text-faint">
-                        SL Trigger Price
-                      </p>
-                      <p className="tabular-nums font-bold text-kite-red text-[16px]">
-                        {formatPrice(calculatedTriggerPrice)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-kite-text-faint">
-                        Limit Cushion
-                      </p>
-                      <p className="tabular-nums font-semibold text-kite-text text-[12.5px]">
-                        {formatPrice(calculatedLimitPrice)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 text-[11.5px]">
-                    <div className="flex justify-between items-center">
-                      <span className="text-kite-text-muted">Max Est. Loss (Risk)</span>
-                      <span className="tabular-nums font-bold text-kite-red">
-                        -{formatPrice(maxRiskAmount)}
-                      </span>
-                    </div>
-
-                    <div className="flex justify-between items-center">
-                      <span className="text-kite-text-muted">Max Est. Profit (1:{targetRR})</span>
-                      <span className="tabular-nums font-bold text-kite-green">
-                        +{formatPrice(maxRewardAmount)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Risk Bar Progress Indicator */}
-                  <div className="pt-2 border-t border-kite-border/60">
-                    <div className="flex justify-between text-[10px] font-semibold text-kite-text-faint mb-1">
-                      <span>Risk ({slPoints} pts)</span>
-                      <span>Target ({slPoints * targetRR} pts)</span>
-                    </div>
-                    <div className="h-1.5 rounded-full flex overflow-hidden bg-kite-surface-muted border border-kite-border">
-                      <div className="bg-kite-red transition-all" style={{ width: `${100 / (1 + targetRR)}%` }} />
-                      <div className="bg-kite-green transition-all" style={{ width: `${(targetRR * 100) / (1 + targetRR)}%` }} />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Action Buttons: Apply SL Order */}
-                <div className="space-y-2 pt-1">
-                  <button
-                    onClick={() => applySLOrder("SL")}
-                    className="w-full rounded-lg border border-kite-blue bg-white py-2.5 text-[12px] font-bold text-kite-blue hover:bg-kite-blue/10 transition-all shadow-xs"
-                  >
-                    Apply SL Limit Order (Trigger {formatPrice(calculatedTriggerPrice)})
-                  </button>
-                  <button
-                    onClick={() => applySLOrder("SL-M")}
-                    className="w-full rounded-lg border border-kite-blue bg-white py-2 text-[12px] font-bold text-kite-blue hover:bg-kite-blue/10 transition-all shadow-xs"
-                  >
-                    Apply SL-M Order (Market Trigger)
-                  </button>
-                </div>
-              </div>
-            )}
+            {/* Modal Actions */}
+            <div className="pt-1">
+              <button
+                onClick={handleSubmit}
+                disabled={submitting || isIndexToken(item.token) || (!isExitOrSL && margin !== null && !margin.isValid)}
+                className={`w-full rounded-xl py-3 text-[14px] font-extrabold text-white shadow-lg transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${
+                  isBuy
+                    ? "bg-kite-blue hover:bg-kite-blue-dark shadow-kite-blue/25"
+                    : "bg-kite-orange hover:bg-kite-orange-dark shadow-kite-orange/25"
+                }`}
+              >
+                {submitting
+                  ? "Submitting Order…"
+                  : isExitOrSL
+                  ? `SQUARE OFF / PLACE SL (${qty} QTY)`
+                  : `${isBuy ? "BUY" : "SELL"} ${qty} QTY ${kind === "MARKET" ? "@ MARKET" : `@ ₹${price}`}`}
+              </button>
+            </div>
           </div>
         )}
       </div>
     </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-kite-text-faint">
-        {label}
-      </span>
-      {children}
-    </label>
   );
 }

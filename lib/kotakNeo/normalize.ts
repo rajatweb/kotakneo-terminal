@@ -47,9 +47,24 @@ export interface NormalizedOrder {
   qty: number;
   filledQty: number;
   price: number;
+  avgPrice: number;
   triggerPrice?: number;
   status: OrderStatus;
   rejectionReason?: string;
+  isAMO: boolean;
+}
+
+export interface NormalizedTrade {
+  id: string;
+  time: string;
+  tradingSymbol: string;
+  exchangeSegment: string;
+  side: "BUY" | "SELL";
+  product: string;
+  kind: string;
+  qty: number;
+  filledQty: number;
+  avgPrice: number;
 }
 
 export interface NormalizedMargin {
@@ -57,7 +72,8 @@ export interface NormalizedMargin {
   requiredMargin: number;
   marginUsed: number;
   totalMarginUsed: number;
-  availableMargin: number;
+  availableMargin: number;   // avlCash — total cash available before order
+  afterOrderMargin: number;  // avlMrgn — remaining margin after order (can be negative)
   availableCash: number;
   insufficientFunds: number;
   isValid: boolean;
@@ -183,9 +199,27 @@ export function normalizeOrders(raw: unknown): NormalizedOrder[] {
     qty: num(row.qty),
     filledQty: num(row.fldQty),
     price: num(row.prc),
+    avgPrice: num(row.avgPrc),
     triggerPrice: num(row.trgPrc) > 0 ? num(row.trgPrc) : undefined,
     status: normalizeStatus(String(row.ordSt ?? row.stat ?? "")),
     rejectionReason: row.rejRsn && row.rejRsn !== "--" ? String(row.rejRsn) : undefined,
+    isAMO: String(row.ordGenTp ?? "").toUpperCase() === "AMO",
+  }));
+}
+
+export function normalizeTrades(raw: unknown): NormalizedTrade[] {
+  const rows = (raw as { data?: Record<string, unknown>[] })?.data ?? [];
+  return rows.map((row) => ({
+    id: String(row.nOrdNo ?? ""),
+    time: String(row.exTm ?? row.flDt ?? ""),
+    tradingSymbol: String(row.trdSym ?? row.sym ?? ""),
+    exchangeSegment: String(row.exSeg ?? ""),
+    side: row.trnsTp === "B" ? "BUY" : "SELL",
+    product: String(row.prod ?? ""),
+    kind: ORDER_KIND_LABEL[String(row.prcTp)] ?? String(row.prcTp ?? ""),
+    qty: num(row.qty),
+    filledQty: num(row.fldQty),
+    avgPrice: num(row.avgPrc),
   }));
 }
 
@@ -196,7 +230,8 @@ export function normalizeMargin(raw: unknown): NormalizedMargin {
     requiredMargin: num(data?.reqdMrgn),
     marginUsed: num(data?.mrgnUsd),
     totalMarginUsed: num(data?.totMrgnUsd),
-    availableMargin: num(data?.avlMrgn),
+    availableMargin: num(data?.avlCash),   // avlCash = total cash available
+    afterOrderMargin: num(data?.avlMrgn),  // avlMrgn = remaining after this order
     availableCash: num(data?.avlCash),
     insufficientFunds: num(data?.insufFund),
     isValid: data?.rmsVldtd === "OK",

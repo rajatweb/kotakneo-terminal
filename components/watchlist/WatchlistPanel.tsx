@@ -3,7 +3,7 @@
 import { ArrowUpDown, BarChart2, Filter, Search, X } from "lucide-react";
 import { useState, useMemo } from "react";
 import { formatExpiry, formatPrice, formatSigned, formatSignedPercent } from "@/lib/format";
-import { useWatchlist, watchKey, type WatchItem } from "@/components/providers/WatchlistProvider";
+import { isIndexToken, useWatchlist, watchKey, type WatchItem } from "@/components/providers/WatchlistProvider";
 import type { NormalizedQuote } from "@/lib/kotakNeo/quoteMapping";
 import type { OrderSide } from "@/lib/types";
 import InstrumentSearchBar from "./InstrumentSearchBar";
@@ -306,26 +306,37 @@ function WatchlistRow({
       <div className="flex items-center gap-2">
         {/* Hover Quick Actions */}
         <div className="hidden items-center gap-1 group-hover:flex">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onBuy();
-            }}
-            className="rounded px-2 py-1 text-[10.5px] font-bold text-white shadow-xs transition-colors hover:bg-kite-blue-dark bg-kite-blue"
-            title="Buy"
-          >
-            B
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onSell();
-            }}
-            className="rounded px-2 py-1 text-[10.5px] font-bold text-white shadow-xs transition-colors hover:bg-kite-orange-dark bg-kite-orange"
-            title="Sell"
-          >
-            S
-          </button>
+          {!isIndexToken(item.token) ? (
+            <>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onBuy();
+                }}
+                className="rounded px-2 py-1 text-[10.5px] font-bold text-white shadow-xs transition-colors hover:bg-kite-blue-dark bg-kite-blue"
+                title="Buy"
+              >
+                B
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSell();
+                }}
+                className="rounded px-2 py-1 text-[10.5px] font-bold text-white shadow-xs transition-colors hover:bg-kite-orange-dark bg-kite-orange"
+                title="Sell"
+              >
+                S
+              </button>
+            </>
+          ) : (
+            <span
+              className="rounded bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-700 border border-amber-200/80 cursor-help"
+              title="Index (Spot) is non-tradeable. Trade Futures/Options instead."
+            >
+              INDEX
+            </span>
+          )}
           <button
             onClick={(e) => {
               e.stopPropagation();

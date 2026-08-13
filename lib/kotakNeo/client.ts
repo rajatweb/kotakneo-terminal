@@ -76,13 +76,25 @@ async function request(
     // Non-JSON response — surfaced as-is via KotakApiError below when !ok.
   }
 
+  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const apiErrMsg = obj ? (obj.emsg || obj.errMsg || obj.message || obj.rejRsn) : null;
+  const apiStCode = obj ? Number(obj.stCode) : undefined;
+  const isKotakNotOk = obj && (obj.stat === "Not_Ok" || (obj.stat !== undefined && obj.stat !== "Ok"));
+
   if (!res.ok) {
-    throw new KotakApiError(
-      `Kotak Neo API request failed (${res.status})`,
-      res.status,
-      parsed,
-      finalUrl.toString()
-    );
+    const errorMsg = typeof apiErrMsg === "string" && apiErrMsg.trim()
+      ? apiErrMsg
+      : `Kotak Neo API request failed (${res.status})`;
+    const status = apiStCode && apiStCode >= 400 && apiStCode < 600 ? apiStCode : res.status;
+    throw new KotakApiError(errorMsg, status, parsed, finalUrl.toString());
+  }
+
+  if (isKotakNotOk) {
+    const errorMsg = typeof apiErrMsg === "string" && apiErrMsg.trim()
+      ? apiErrMsg
+      : "Kotak Neo API operation failed";
+    const status = apiStCode && apiStCode >= 400 && apiStCode < 600 ? apiStCode : 400;
+    throw new KotakApiError(errorMsg, status, parsed, finalUrl.toString());
   }
 
   return parsed;
@@ -189,8 +201,6 @@ export async function placeOrder(session: KotakSession, params: PlaceOrderParams
       tp: params.triggerPrice ?? "0",
       ts: params.tradingSymbol,
       tt: params.transactionType,
-      ig: params.tag,
-      os: "NEOTRADEAPI",
     },
   });
 }
@@ -199,7 +209,11 @@ export async function cancelOrder(session: KotakSession, params: CancelOrderPara
   return request(`${resolveBaseUrl(session)}/${PATHS.cancelOrder}`, {
     method: "POST",
     headers: orderApiHeaders(session),
-    formBody: { on: params.orderId, am: params.amo ?? "NO", ts: params.tradingSymbol ?? "" },
+    formBody: {
+      am: params.amo ?? "NO",
+      on: params.orderId,
+      ts: params.tradingSymbol ?? "",
+    },
   });
 }
 
@@ -208,7 +222,7 @@ export async function modifyOrder(session: KotakSession, params: ModifyOrderPara
     method: "POST",
     headers: orderApiHeaders(session),
     formBody: {
-      tk: params.instrumentToken,
+      tk: params.instrumentToken ?? "",
       mp: "0",
       pc: params.product,
       dd: "NA",
@@ -217,9 +231,6 @@ export async function modifyOrder(session: KotakSession, params: ModifyOrderPara
       ts: params.tradingSymbol,
       tt: params.transactionType,
       pr: params.price,
-      pt: params.orderType,
-      fq: params.filledQuantity ?? "0",
-      am: params.amo ?? "NO",
       tp: params.triggerPrice ?? "0",
       qt: params.quantity,
       no: params.orderId,
